@@ -164,9 +164,80 @@ def invalidate_buvid() -> None:
 _video_info_cache = TTLCache(256)
 
 
+_BV_ALPHABET = "FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf"
+_BV_MAP = {c: i for i, c in enumerate(_BV_ALPHABET)}
+
+
+def bvid_to_aid(bvid: str) -> Optional[int]:
+    """本地把 BV 号解码成 aid（新版算法），失败返回 None。"""
+    try:
+        bvid = bvid.strip()
+        if len(bvid) != 12 or not bvid.startswith("BV"):
+            return None
+        chars = list(bvid)
+        chars[3], chars[9] = chars[9], chars[3]
+        chars[4], chars[7] = chars[7], chars[4]
+        tmp = 0
+        for c in chars[3:]:
+            tmp = tmp * 58 + _BV_MAP[c]
+        aid = (tmp & ((1 << 51) - 1)) ^ 23442827791579
+        return aid if aid > 0 else None
+    except Exception:
+        return None
+
+
+def _fetch_video_info_fallback(bvid: Optional[str], aid: Optional[int],
+                               page: int) -> Dict[str, Any]:
+    """web view 接口被风控（如境外 IP 返回 412）时的降级：
+    bvid 本地解码 aid + pagelist 接口拿 cid/分P。无标题/封面等元信息。"""
+    aid_v = aid or (bvid_to_aid(bvid) if bvid else None)
+    if not aid_v:
+        raise BiliError("video_info_failed", "无法从 bvid 解码 aid")
+    params = {"bvid": bvid} if bvid else {"aid": str(aid_v)}
+    data = http_json(
+        "https://api.bilibili.com/x/player/pagelist?"
+        + urllib.parse.urlencode(params)
+    )
+    if data.get("code") != 0 or not data.get("data"):
+        raise BiliError(
+            "video_info_failed",
+            "pagelist 获取失败: %s %s" % (data.get("code"), data.get("message")),
+        )
+    pages = data["data"]
+    if page > len(pages):
+        raise BiliError(
+            "page_out_of_range",
+            "分P超出范围：共 %d P，请求第 %d P" % (len(pages), page),
+        )
+    current = pages[page - 1]
+    return {
+        "bvid": bvid or "",
+        "aid": aid_v,
+        "cid": current.get("cid"),
+        "title": "",
+        "pic": "",
+        "owner": "",
+        "duration": current.get("duration", 0),
+        "page": page,
+        "page_count": len(pages),
+        "page_title": current.get("part", ""),
+        "pages": [
+            {
+                "page": item.get("page"),
+                "cid": item.get("cid"),
+                "part": item.get("part", ""),
+                "duration": item.get("duration", 0),
+            }
+            for item in pages
+        ],
+        "fallback": True,
+    }
+
+
 def fetch_video_info(bvid: Optional[str] = None, aid: Optional[int] = None,
                      page: int = 1) -> Dict[str, Any]:
-    """通过 web 接口解析 bvid/aid -> aid/cid/分P信息。匿名可用。"""
+    """通过 web 接口解析 bvid/aid -> aid/cid/分P信息。匿名可用。
+    view 接口被风控/超时时自动降级到 pagelist。"""
     params: Dict[str, str] = {}
     if bvid:
         params["bvid"] = bvid
@@ -181,10 +252,15 @@ def fetch_video_info(bvid: Optional[str] = None, aid: Optional[int] = None,
     if cached is not None:
         return cached
 
-    data = http_json(
-        "https://api.bilibili.com/x/web-interface/view?"
-        + urllib.parse.urlencode(params)
-    )
+    try:
+        data = http_json(
+            "https://api.bilibili.com/x/web-interface/view?"
+            + urllib.parse.urlencode(params)
+        )
+    except Exception:
+        result = _fetch_video_info_fallback(bvid, aid, page)
+        _video_info_cache.put(cache_key, result, config.VIDEO_INFO_TTL)
+        return result
     if data.get("code") != 0:
         raise BiliError(
             "video_info_failed",

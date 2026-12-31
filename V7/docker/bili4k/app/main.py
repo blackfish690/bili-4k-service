@@ -405,10 +405,9 @@ def _resolve(
         else:
             notice = "服务端未下发该清晰度的视频流。"
     elif trial and trial.get("trial_able") and selected.get("need_vip"):
-        notice = (
-            "未开通大会员时，该档位以试看形式下发（约 %d 秒，剩余 %d 次）。"
-            % (trial.get("time_length", 0), trial.get("remaining_times", 0))
-        )
+        # is_need_trial 通道下发的是完整流（非片段），官方播放器的
+        # 试看时长/次数提示不适用于本工具取到的直链，可长期使用。
+        notice = "该档位经试看通道下发完整流，可长期获取使用。"
 
     if fallback_from:
         notice = "该视频未提供 qn=%d，已自动选择 qn=%d。%s" % (
