@@ -1,0 +1,10 @@
+<component name="libraryTable">
+  <library name="V4">
+    <CLASSES>
+      <root url="jar://$PROJECT_DIR$/V4/extension.zip!/" />
+      <root url="jar://$PROJECT_DIR$/V4/pili-protocol.zip!/" />
+    </CLASSES>
+    <JAVADOC />
+    <SOURCES />
+  </library>
+</component>

@@ -1,0 +1,356 @@
+/* 扩展后台：统一代理后端请求，避免页面跨域限制。 */
+
+const DEFAULT_BACKEND = "http://127.0.0.1:8000";
+const DEFAULT_SETTINGS = {
+  backend: DEFAULT_BACKEND,
+  defaultQn: 120,
+  codecPref: "avc",
+  resumeProgress: true,
+  apiToken: "",
+  debugLog: false
+};
+const MENU_ID = "bili4k-open-mpv";
+
+function ensureContextMenu() {
+  if (!chrome.contextMenus) {
+    return;
+  }
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({
+      id: MENU_ID,
+      title: "用 mpv 打开该 B 站视频（Bili 4K）",
+      contexts: ["page", "link"],
+      targetUrlPatterns: ["*://*.bilibili.com/video/*"],
+      documentUrlPatterns: ["*://*.bilibili.com/*"]
+    });
+  });
+}
+
+chrome.runtime.onInstalled.addListener(async () => {
+  const current = await chrome.storage.sync.get(Object.keys(DEFAULT_SETTINGS));
+  const patch = {};
+  for (const [key, fallback] of Object.entries(DEFAULT_SETTINGS)) {
+    if (current[key] === undefined) {
+      patch[key] = fallback;
+    }
+  }
+  if (Object.keys(patch).length) {
+    await chrome.storage.sync.set(patch);
+  }
+  ensureContextMenu();
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  ensureContextMenu();
+});
+
+async function getSettings() {
+  const data = await chrome.storage.sync.get(Object.keys(DEFAULT_SETTINGS));
+  return {
+    backend: (data.backend || DEFAULT_BACKEND).replace(/\/+$/, ""),
+    defaultQn: Number(data.defaultQn) || 120,
+    codecPref: data.codecPref || "avc",
+    resumeProgress: data.resumeProgress !== false,
+    apiToken: (data.apiToken || "").trim(),
+    debugLog: !!data.debugLog
+  };
+}
+
+async function getBackend() {
+  const settings = await getSettings();
+  return settings.backend;
+}
+
+// ------------------------------------------------------------------ 调试日志
+
+const LOG_LIMIT = 60;
+
+async function debugEnabled() {
+  const { debugLog } = await chrome.storage.sync.get("debugLog");
+  return !!debugLog;
+}
+
+function logLine(entry) {
+  const time = new Date(entry.at).toLocaleTimeString("zh-CN", { hour12: false });
+  const span =
+    entry.start_at && entry.end_at
+      ? `${new Date(entry.start_at).toLocaleTimeString("zh-CN", { hour12: false })}→${new Date(
+          entry.end_at
+        ).toLocaleTimeString("zh-CN", { hour12: false })}`
+      : time;
+  const t = entry.timings || {};
+  if (entry.kind === "launch") {
+    const bits = [
+      `[bili4k] ${span} 拉起 ${entry.player || "播放器"}`,
+      entry.launch_ms != null ? `点击到拉起 ${entry.launch_ms}ms` : "",
+      entry.api_ms != null ? `接口 ${entry.api_ms}ms` : "",
+      t.grpc_ms != null ? `gRPC ${t.grpc_ms}ms` : "",
+      t.probe_ms != null ? `探测 ${t.probe_ms}ms` : ""
+    ];
+    console.log(bits.filter(Boolean).join(" | "), entry);
+    return;
+  }
+  const bits = [
+    `[bili4k] ${span} ${entry.method || "GET"} ${entry.path || ""}`,
+    entry.ms != null ? `${entry.ms}ms` : "",
+    t.grpc_ms != null ? `gRPC ${t.grpc_ms}ms/${t.grpc_calls || 0}次` : "",
+    t.cache_hit ? "取流缓存命中" : "",
+    t.resolve_ms != null ? `解析 ${t.resolve_ms}ms` : "",
+    t.probe_ms != null ? `节点探测 ${t.probe_ms}ms` : "",
+    t.total_ms != null ? `后端总计 ${t.total_ms}ms` : "",
+    entry.ok ? "OK" : `失败 ${entry.error || ""}`
+  ];
+  console.log(bits.filter(Boolean).join(" | "));
+}
+
+async function recordLog(entry) {
+  if (!(await debugEnabled())) {
+    return;
+  }
+  const full = { at: Date.now(), ...entry };
+  logLine(full);
+  const { debugLogs = [] } = await chrome.storage.local.get("debugLogs");
+  await chrome.storage.local.set({
+    debugLogs: [full, ...debugLogs].slice(0, LOG_LIMIT)
+  });
+}
+
+async function callApi(path, options = {}) {
+  const settings = await getSettings();
+  const base = (options.base || settings.backend).replace(/\/+$/, "");
+  const url = base + path;
+  const apiToken =
+    options.apiToken !== undefined ? String(options.apiToken || "").trim() : settings.apiToken;
+  const headers = { "Content-Type": "application/json" };
+  if (apiToken) {
+    headers["X-Bili4k-Token"] = apiToken;
+  }
+  // 后端卡住时不能让扩展的「请求中」永远不释放：默认 15 秒超时并中断
+  const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 15000;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let response;
+  try {
+    response = await fetch(url, {
+      method: options.method || "GET",
+      headers,
+      body: options.body ? JSON.stringify(options.body) : undefined,
+      cache: "no-store",
+      signal: controller.signal
+    });
+  } catch (err) {
+    clearTimeout(timer);
+    if (err && err.name === "AbortError") {
+      throw new Error(
+        `请求超时（${Math.round(timeoutMs / 1000)} 秒未响应）：${options.method || "GET"} ${url}`
+      );
+    }
+    // 连不上时 fetch 只抛 TypeError，这里补上真实 URL，避免「Failed to fetch」无法定位
+    throw new Error(`无法连接后端（${url}）：${err.message || err}`);
+  }
+
+  let text;
+  try {
+    text = await response.text();
+  } catch (err) {
+    if (err && err.name === "AbortError") {
+      throw new Error(
+        `请求超时（${Math.round(timeoutMs / 1000)} 秒未读完响应）：${options.method || "GET"} ${url}`
+      );
+    }
+    throw new Error(`读取响应失败（${url}）：${err.message || err}`);
+  } finally {
+    clearTimeout(timer);
+  }
+  let payload;
+  try {
+    payload = JSON.parse(text);
+  } catch (err) {
+    throw new Error(
+      `后端返回非 JSON（HTTP ${response.status}）：${options.method || "GET"} ${url}，请检查后端地址是否正确`
+    );
+  }
+  if (!response.ok || !payload.ok) {
+    // 把 error.code / error.message / 完整 URL 一起带出来：
+    // 「接口不存在（not_found）」和「分片会话过期（session_not_found）」都是 404，
+    // 只看状态码分不清，也会让人不知道是哪一次调用触发的。
+    const error = payload.error || {};
+    const code = typeof error === "string" ? error : error.code || "";
+    let message = typeof error === "string" ? "" : error.message || "";
+    if (!message && payload.detail) {
+      message =
+        typeof payload.detail === "string"
+          ? payload.detail
+          : JSON.stringify(payload.detail);
+    }
+    const head = [`HTTP ${response.status}`, code].filter(Boolean).join(" / ");
+    let reason = message || text.slice(0, 160) || "无响应体";
+    if (response.status === 404 && (!code || code === "not_found")) {
+      reason += "（接口不存在：后端镜像可能未更新，用 /openapi.json 核对路由）";
+    }
+    throw new Error(
+      `请求失败（${head}）：${reason}｜${options.method || "GET"} ${url}`
+    );
+  }
+  return payload.data;
+}
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!message || !message.type) {
+    return false;
+  }
+
+  if (message.type === "api") {
+    const startedAt = performance.now();
+    const startedEpoch = Date.now();
+    const method = (message.options && message.options.method) || "GET";
+    callApi(message.path, message.options || {})
+      .then((data) => {
+        recordLog({
+          kind: "api",
+          method,
+          path: message.path,
+          start_at: startedEpoch,
+          end_at: Date.now(),
+          ms: Math.round(performance.now() - startedAt),
+          ok: true,
+          timings: (data && data.timings) || null
+        }).catch(() => {});
+        sendResponse({ ok: true, data });
+      })
+      .catch((err) => {
+        recordLog({
+          kind: "api",
+          method,
+          path: message.path,
+          start_at: startedEpoch,
+          end_at: Date.now(),
+          ms: Math.round(performance.now() - startedAt),
+          ok: false,
+          error: err.message
+        }).catch(() => {});
+        sendResponse({ ok: false, error: err.message });
+      });
+    return true;
+  }
+
+  if (message.type === "log") {
+    recordLog(message.entry || {})
+      .then(() => sendResponse({ ok: true }))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+
+  if (message.type === "download") {
+    chrome.downloads.download(
+      { url: message.url, filename: message.filename, saveAs: true },
+      (downloadId) => {
+        if (chrome.runtime.lastError) {
+          sendResponse({ ok: false, error: chrome.runtime.lastError.message });
+        } else {
+          sendResponse({ ok: true, downloadId });
+        }
+      }
+    );
+    return true;
+  }
+
+  if (message.type === "openOptions") {
+    chrome.runtime.openOptionsPage();
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  return false;
+});
+
+// ------------------------------------------------------------ 快捷键 & 右键菜单
+
+function parseVideoUrl(rawUrl) {
+  if (!rawUrl) {
+    return null;
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    const bv = parsed.pathname.match(/\/video\/(BV[0-9A-Za-z]+)/);
+    const av = parsed.pathname.match(/\/video\/av(\d+)/i);
+    if (!bv && !av) {
+      return null;
+    }
+    const page = Number(parsed.searchParams.get("p") || 1);
+    return {
+      bvid: bv ? bv[1] : "",
+      aid: av ? Number(av[1]) : 0,
+      page: Number.isFinite(page) && page > 0 ? Math.floor(page) : 1
+    };
+  } catch (err) {
+    return null;
+  }
+}
+
+async function triggerActiveTabDirect(tabId) {
+  if (!tabId) {
+    return;
+  }
+  try {
+    await chrome.tabs.sendMessage(tabId, { type: "triggerDirect", preferBest: true });
+  } catch (err) {
+    // 非视频页或内容脚本未就绪时忽略
+  }
+}
+
+if (chrome.commands && chrome.commands.onCommand) {
+  chrome.commands.onCommand.addListener(async (command) => {
+    if (command !== "launch-mpv") {
+      return;
+    }
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (tab && tab.id) {
+      await triggerActiveTabDirect(tab.id);
+    }
+  });
+}
+
+if (chrome.contextMenus && chrome.contextMenus.onClicked) {
+  chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+    if (info.menuItemId !== MENU_ID || !tab || !tab.id) {
+      return;
+    }
+    const linkTarget = parseVideoUrl(info.linkUrl);
+    if (!linkTarget) {
+      await triggerActiveTabDirect(tab.id);
+      return;
+    }
+    try {
+      const settings = await getSettings();
+      const params = new URLSearchParams({
+        page: String(linkTarget.page),
+        qn: String(settings.defaultQn || 120),
+        codec: settings.codecPref || "avc"
+      });
+      if (linkTarget.bvid) {
+        params.set("bvid", linkTarget.bvid);
+      }
+      if (linkTarget.aid) {
+        params.set("aid", String(linkTarget.aid));
+      }
+      const data = await callApi("/api/play/direct?" + params.toString());
+      if (data && data.launch_url) {
+        await chrome.tabs.sendMessage(tab.id, {
+          type: "launchExternalUrl",
+          url: data.launch_url,
+          title: (data.video && data.video.title) || ""
+        });
+      }
+    } catch (err) {
+      try {
+        await chrome.tabs.sendMessage(tab.id, {
+          type: "notifyError",
+          message: err.message || "拉起 mpv 失败"
+        });
+      } catch (e) {
+        // 忽略无 content script 的页面
+      }
+    }
+  });
+}
