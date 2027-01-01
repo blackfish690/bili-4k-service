@@ -1,0 +1,155 @@
+[
+  {
+    "action": {
+      "requestHeaders": [
+        {
+          "header": "referer",
+          "operation": "remove"
+        },
+        {
+          "header": "user-agent",
+          "operation": "set",
+          "value": "bili-universal/8090300 os/android model/22081212C mobi_app/android build/8090300 osVer/14"
+        }
+      ],
+      "responseHeaders": [
+        {
+          "header": "access-control-allow-origin",
+          "operation": "set",
+          "value": "*"
+        },
+        {
+          "header": "access-control-expose-headers",
+          "operation": "set",
+          "value": "Content-Range, Content-Length, Accept-Ranges"
+        },
+        {
+          "header": "access-control-allow-headers",
+          "operation": "set",
+          "value": "Range, Origin, Content-Type"
+        },
+        {
+          "header": "access-control-allow-methods",
+          "operation": "set",
+          "value": "GET, HEAD, OPTIONS"
+        }
+      ],
+      "type": "modifyHeaders"
+    },
+    "condition": {
+      "resourceTypes": [
+        "xmlhttprequest",
+        "media",
+        "other"
+      ],
+      "urlFilter": "||bilivideo.com/",
+      "initiatorDomains": [
+        "bilibili.com"
+      ]
+    },
+    "id": 1,
+    "priority": 1
+  },
+  {
+    "action": {
+      "requestHeaders": [
+        {
+          "header": "referer",
+          "operation": "remove"
+        },
+        {
+          "header": "user-agent",
+          "operation": "set",
+          "value": "bili-universal/8090300 os/android model/22081212C mobi_app/android build/8090300 osVer/14"
+        }
+      ],
+      "responseHeaders": [
+        {
+          "header": "access-control-allow-origin",
+          "operation": "set",
+          "value": "*"
+        },
+        {
+          "header": "access-control-expose-headers",
+          "operation": "set",
+          "value": "Content-Range, Content-Length, Accept-Ranges"
+        },
+        {
+          "header": "access-control-allow-headers",
+          "operation": "set",
+          "value": "Range, Origin, Content-Type"
+        },
+        {
+          "header": "access-control-allow-methods",
+          "operation": "set",
+          "value": "GET, HEAD, OPTIONS"
+        }
+      ],
+      "type": "modifyHeaders"
+    },
+    "condition": {
+      "resourceTypes": [
+        "xmlhttprequest",
+        "media",
+        "other"
+      ],
+      "urlFilter": "||bilivideo.cn/",
+      "initiatorDomains": [
+        "bilibili.com"
+      ]
+    },
+    "id": 2,
+    "priority": 1
+  },
+  {
+    "action": {
+      "requestHeaders": [
+        {
+          "header": "referer",
+          "operation": "remove"
+        },
+        {
+          "header": "user-agent",
+          "operation": "set",
+          "value": "bili-universal/8090300 os/android model/22081212C mobi_app/android build/8090300 osVer/14"
+        }
+      ],
+      "responseHeaders": [
+        {
+          "header": "access-control-allow-origin",
+          "operation": "set",
+          "value": "*"
+        },
+        {
+          "header": "access-control-expose-headers",
+          "operation": "set",
+          "value": "Content-Range, Content-Length, Accept-Ranges"
+        },
+        {
+          "header": "access-control-allow-headers",
+          "operation": "set",
+          "value": "Range, Origin, Content-Type"
+        },
+        {
+          "header": "access-control-allow-methods",
+          "operation": "set",
+          "value": "GET, HEAD, OPTIONS"
+        }
+      ],
+      "type": "modifyHeaders"
+    },
+    "condition": {
+      "urlFilter": "||akamaized.net/",
+      "resourceTypes": [
+        "xmlhttprequest",
+        "media",
+        "other"
+      ],
+      "initiatorDomains": [
+        "bilibili.com"
+      ]
+    },
+    "id": 3,
+    "priority": 1
+  }
+]
